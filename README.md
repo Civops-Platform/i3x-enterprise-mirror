@@ -49,3 +49,7 @@ The tests run the mirror against a small in-process i3X site (`tests/fake-site.t
 ## License
 
 MIT. See [LICENSE](LICENSE). From [CivOps](https://civops.io).
+
+## Related i3X work
+
+The other open-source i3X pieces from the same author, with their CESMII Smart Manufacturing Catalog listings: [https://ryancahalane.com/applications#i3x](https://ryancahalane.com/applications#i3x)
