@@ -12,7 +12,11 @@ interface Point { value: unknown; quality: Q; timestamp: string }
 const NS = "https://example.com/i3x/synthetic/1.0";
 export const TOKENS = { mirror: "t-mirror", publisher: "t-publisher", reader: "t-reader" };
 
-export async function fakeSite(o: { publishPriorities?: boolean } = {}) {
+/**
+ * `tankLevel` seeds the tank so two sites serving the same ids can be told apart;
+ * `extra` adds objects only this site serves; `refuseHistory` makes history reads fail per element.
+ */
+export async function fakeSite(o: { publishPriorities?: boolean; tankLevel?: number; extra?: Array<{ elementId: string; displayName: string; typeElementId: string; parentId: string | null }>; refuseHistory?: boolean } = {}) {
   const types = [
     { elementId: "type:tank", displayName: "Tank", namespaceUri: NS, schema: { type: "object", properties: { level: { type: "number" }, temp: { type: "number" } } } },
     { elementId: "type:alarm", displayName: "Alarm", namespaceUri: NS, schema: { type: ["string", "null"] } },
@@ -24,6 +28,7 @@ export async function fakeSite(o: { publishPriorities?: boolean } = {}) {
     { elementId: "tank:t101", displayName: "Tank T-101", typeElementId: "type:tank", parentId: "area:north", metadata: { relationships: { HasParent: ["area:north"], MonitoredBy: ["alarm:t101-high"] } } },
     { elementId: "alarm:t101-high", displayName: "T-101 high level", typeElementId: "type:alarm", parentId: "area:north" },
     { elementId: "wo:1001", displayName: "Work order 1001", typeElementId: "type:workorder", parentId: "area:north" },
+    ...(o.extra ?? []),
   ];
   const priorityByType = { "type:tank": "P1", "type:alarm": "P0", "type:workorder": "P2", "type:folder": "P1" };
   const history = new Map<string, Point[]>();
@@ -39,7 +44,7 @@ export async function fakeSite(o: { publishPriorities?: boolean } = {}) {
     const frame = `id: ${timestamp}\ndata: ${JSON.stringify([{ elementId, ...p }])}\n\n`;
     for (const s of streams) s.write(frame);
   };
-  set("tank:t101", { level: 41.5, temp: 18.2 });
+  set("tank:t101", { level: o.tankLevel ?? 41.5, temp: 18.2 });
   set("alarm:t101-high", "normal");
   set("wo:1001", { status: "open", order: "SO-1" });
 
@@ -56,11 +61,14 @@ export async function fakeSite(o: { publishPriorities?: boolean } = {}) {
     switch (`${req.method} ${path}`) {
       case "GET /info": return json(res, 200, { success: true, result: { specVersion: "1.0", ...(o.publishPriorities === false ? {} : { "x-nexus": { priorityByType } }) } });
       case "GET /objecttypes": return json(res, 200, { success: true, result: types });
+      case "GET /namespaces": return json(res, 200, { success: true, result: [{ uri: NS, displayName: "Synthetic", version: "1.0" }] });
+      case "GET /relationshiptypes": return json(res, 200, { success: true, result: [{ elementId: "MonitoredBy", displayName: "Monitored by", reverseOf: "Monitors" }, { elementId: "Monitors", displayName: "Monitors", reverseOf: "MonitoredBy" }] });
       case "GET /objects": return json(res, 200, { success: true, result: objects });
       case "POST /objects/value":
         return json(res, 200, { success: true, results: body.elementIds.map((id: string) =>
           current.has(id) ? { success: true, elementId: id, result: current.get(id) } : { success: false, elementId: id, responseDetail: { status: 404 } }) });
       case "POST /objects/history":
+        if (o.refuseHistory) return json(res, 200, { success: false, results: body.elementIds.map((id: string) => ({ success: false, elementId: id, responseDetail: { status: 503, detail: "historian offline" } })) });
         return json(res, 200, { success: true, results: body.elementIds.map((id: string) => ({ success: true, elementId: id,
           result: { values: (history.get(id) ?? []).filter((p) => p.timestamp >= body.startTime && p.timestamp <= body.endTime) } })) });
       case "POST /subscriptions": return json(res, 200, { success: true, result: { subscriptionId: "sub-1" } });
