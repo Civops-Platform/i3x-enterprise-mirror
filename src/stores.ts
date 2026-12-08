@@ -3,7 +3,7 @@
 // address space implements the interface instead.
 
 import { EventEmitter } from "node:events";
-import type { ObjectDef, Quality, TypeDef, VQT } from "./types";
+import type { NamespaceDef, ObjectDef, Quality, RelationshipTypeDef, TypeDef, VQT } from "./types";
 
 export interface MirrorCache {
   /** An attribute exists before its first value, so it reads GoodNoData rather than not found. */
@@ -19,7 +19,13 @@ export interface MirrorHistory {
 
 export interface MirrorModel {
   /** Replace everything mounted from this upstream. */
-  mount(upstreamId: string, types: TypeDef[], objects: ObjectDef[]): void;
+  mount(upstreamId: string, types: TypeDef[], objects: ObjectDef[], namespaces?: NamespaceDef[], relationshipTypes?: RelationshipTypeDef[]): void;
+  /**
+   * The upstream that owns an element id. Where several upstreams serve the same id, a
+   * mirror applies values, replays and subscribes only for the ids it owns. A model
+   * without it lets every mirror own everything it serves.
+   */
+  ownerOf?(elementId: string): string | undefined;
 }
 
 export interface CachedValue { value: VQT["value"]; quality: Quality; timestamp: string }
@@ -85,19 +91,67 @@ export class MemoryHistory implements MirrorHistory {
   }
 }
 
-/** The mounted address space: every upstream's types and objects, and which upstream owns an element. */
+/**
+ * The mounted address space: every upstream's types and objects, and which upstream owns
+ * each element. Where two upstreams serve the same element id (one site re-serving part of
+ * another's address space, say), exactly one owns it: the first in `precedence`, then the
+ * order upstreams were first mounted. The other copy is not listed, and `shadowed()` says
+ * which ids an upstream lost, so a duplicate is visible rather than silent.
+ */
 export class MountedModel implements MirrorModel {
-  private mounts = new Map<string, { types: TypeDef[]; objects: ObjectDef[] }>();
+  private mounts = new Map<string, { types: TypeDef[]; objects: ObjectDef[]; namespaces: NamespaceDef[]; relationshipTypes: RelationshipTypeDef[] }>();
   private owner = new Map<string, string>();
+  private shadowed_ = new Map<string, { objects: string[]; types: string[] }>();
+  private owned: ObjectDef[] = [];
+  private ownedTypes: TypeDef[] = [];
 
-  mount(upstreamId: string, types: TypeDef[], objects: ObjectDef[]) {
-    for (const o of this.mounts.get(upstreamId)?.objects ?? []) this.owner.delete(o.id);
-    this.mounts.set(upstreamId, { types, objects });
-    for (const o of objects) this.owner.set(o.id, upstreamId);
+  /** `precedence`: upstream ids, highest first. Upstreams not listed follow, in mount order. */
+  constructor(private o: { precedence?: string[] } = {}) {}
+
+  mount(upstreamId: string, types: TypeDef[], objects: ObjectDef[], namespaces: NamespaceDef[] = [], relationshipTypes: RelationshipTypeDef[] = []) {
+    this.mounts.set(upstreamId, { types, objects, namespaces, relationshipTypes });
+    this.resolve();
   }
 
-  objects(): ObjectDef[] { return [...this.mounts.values()].flatMap((m) => m.objects); }
-  types(): TypeDef[] { return [...this.mounts.values()].flatMap((m) => m.types); }
-  /** The upstream that owns an element, for forwarding a write to it. */
+  private order(): string[] {
+    const p = this.o.precedence ?? [];
+    return [...p.filter((id) => this.mounts.has(id)), ...[...this.mounts.keys()].filter((id) => !p.includes(id))];
+  }
+
+  private resolve() {
+    this.owner = new Map(); this.shadowed_ = new Map(); this.owned = []; this.ownedTypes = [];
+    const typeSeen = new Set<string>();
+    for (const up of this.order()) {
+      const m = this.mounts.get(up)!;
+      const lost = { objects: [] as string[], types: [] as string[] };
+      for (const o of m.objects) {
+        if (this.owner.has(o.id)) { lost.objects.push(o.id); continue; }
+        this.owner.set(o.id, up); this.owned.push(o);
+      }
+      for (const t of m.types) {
+        if (typeSeen.has(t.id)) { lost.types.push(t.id); continue; }
+        typeSeen.add(t.id); this.ownedTypes.push(t);
+      }
+      this.shadowed_.set(up, lost);
+    }
+  }
+
+  objects(): ObjectDef[] { return [...this.owned]; }
+  types(): TypeDef[] { return [...this.ownedTypes]; }
+  /** Every upstream's namespaces, each URI once. */
+  namespaces(): NamespaceDef[] {
+    const seen = new Map<string, NamespaceDef>();
+    for (const up of this.order()) for (const n of this.mounts.get(up)!.namespaces) if (!seen.has(n.uri)) seen.set(n.uri, n);
+    return [...seen.values()];
+  }
+  /** Every relationship type the upstreams' edges use, each id once. */
+  relationshipTypes(): RelationshipTypeDef[] {
+    const seen = new Map<string, RelationshipTypeDef>();
+    for (const up of this.order()) for (const r of this.mounts.get(up)!.relationshipTypes) if (!seen.has(r[0])) seen.set(r[0], r);
+    return [...seen.values()];
+  }
+  /** The upstream that owns an element, for forwarding a write or a history read to it. */
   ownerOf(elementId: string): string | undefined { return this.owner.get(elementId); }
+  /** The ids an upstream serves that another upstream owns here. */
+  shadowed(upstreamId: string): { objects: string[]; types: string[] } { return this.shadowed_.get(upstreamId) ?? { objects: [], types: [] }; }
 }

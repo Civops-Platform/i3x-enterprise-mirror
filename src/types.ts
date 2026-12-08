@@ -30,7 +30,16 @@ export interface TypeDef {
   kind: "mounted";
   attributes: AttributeDef[];
   priority: PriorityClass;
+  /** The site's own JSON Schema and version for the type, served as the site states them. */
+  schema?: Record<string, unknown>;
+  version?: string | null;
 }
+
+/** A namespace as the site serves it. */
+export interface NamespaceDef { uri: string; name: string; version?: string }
+
+/** A relationship type the site's edges use, with its reverse ([id, reverseOf]; a symmetric type is its own reverse). */
+export type RelationshipTypeDef = [id: string, reverseOf: string];
 
 /** An object as the site serves it, under the site's own element id. */
 export interface ObjectDef {
